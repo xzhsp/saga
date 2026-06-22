@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# SAGA runtime artifacts
+rules.json
+*.db
+debug_frames/
+templates/*.png
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store

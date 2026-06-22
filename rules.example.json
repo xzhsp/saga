@@ -1,0 +1,9 @@
+[
+  {
+    "trigger": "示例：把这里替换成 RuleTable.make_trigger(可见元素, 目标) 算出的真实指纹",
+    "action": {"type": "click", "x": 640, "y": 400},
+    "expect": "next_screen_element",
+    "source": "seed",
+    "stats": {"success": 1, "fail": 0}
+  }
+]

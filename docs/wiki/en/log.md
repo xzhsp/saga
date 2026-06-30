@@ -61,3 +61,19 @@ Why it matters:
 
 - narrows the MVP to a stable single-channel loop with human-confirmed final publish
 - establishes the canonical content package and channel-adapter baseline for future work
+
+## [2026-06-30] design | add implementation modules, repository structure, and interface contracts
+
+Extended the current product architecture into an implementation-ready blueprint by adding module responsibilities, recommended repository structure, and key interface contracts.
+
+Updated pages:
+
+- `docs/wiki/en/implementation-modules.md`
+- `docs/wiki/en/repository-structure.md`
+- `docs/wiki/en/interface-contracts.md`
+- `docs/wiki/en/index.md`
+
+Why it matters:
+
+- moves the design from architecture description toward implementation readiness
+- provides direct guidance for codebase scaffolding and schema definition

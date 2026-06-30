@@ -61,3 +61,19 @@
 
 - 把 MVP 明确收敛为单渠道、人工确认发布的稳定闭环
 - 为后续设计和实现提供统一内容包与渠道适配的基础结构
+
+## [2026-06-30] design | 补充实现模块、目录结构与接口清单
+
+将当前产品架构进一步细化为可落地的工程蓝图，补充了实现模块分工、建议目录结构和关键接口清单。
+
+更新页面：
+
+- `docs/wiki/zh/implementation-modules.md`
+- `docs/wiki/zh/repository-structure.md`
+- `docs/wiki/zh/interface-contracts.md`
+- `docs/wiki/zh/index.md`
+
+意义：
+
+- 将架构描述推进到实现准备阶段
+- 为后续搭建代码骨架和定义 schema 提供直接依据

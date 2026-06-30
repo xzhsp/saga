@@ -46,6 +46,15 @@
 - [publishing-safety.md](./publishing-safety.md)  
   发布安全规则，定义账号、登录态、草稿保存、失败暂停和禁止自动正式发布的边界。
 
+- [implementation-modules.md](./implementation-modules.md)  
+  从实现角度总结模块分工、部署方式、核心功能和推荐开发顺序。
+
+- [repository-structure.md](./repository-structure.md)  
+  建议的工程目录结构，用于指导项目初始化和模块落位。
+
+- [interface-contracts.md](./interface-contracts.md)  
+  模块间接口清单，定义 API、内部服务接口和发布动作接口。
+
 ## 运维页面
 
 - [log.md](./log.md)  

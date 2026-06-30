@@ -46,6 +46,15 @@ This index is the English entry point for the project wiki. It helps future desi
 - [publishing-safety.md](./publishing-safety.md)  
   Publishing safety rules for account state, login assumptions, draft saves, failure pauses, and the ban on automatic final publish.
 
+- [implementation-modules.md](./implementation-modules.md)  
+  Implementation-facing summary of module responsibilities, deployment shape, core functions, and development order.
+
+- [repository-structure.md](./repository-structure.md)  
+  Recommended repository layout for initializing the codebase and placing modules.
+
+- [interface-contracts.md](./interface-contracts.md)  
+  Interface contracts covering APIs, internal module calls, and publishing action interfaces.
+
 ## Operational Pages
 
 - [log.md](./log.md)  

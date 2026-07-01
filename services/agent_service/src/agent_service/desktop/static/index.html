@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <title>Saga 桌面 Agent · 控制台</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: -apple-system, "PingFang SC", Segoe UI, sans-serif; margin: 0; padding: 20px; max-width: 1100px; margin-inline: auto; }
+    h1 { font-size: 20px; margin: 0 0 16px; }
+    h2 { font-size: 16px; margin: 24px 0 8px; }
+    section { border: 1px solid #d0d0d0; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    label { display: block; font-size: 13px; margin-bottom: 4px; color: #555; }
+    input, textarea, select { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; }
+    textarea { min-height: 120px; resize: vertical; }
+    button { padding: 6px 12px; font: inherit; cursor: pointer; }
+    button.primary { background: #1f6feb; color: white; border: 1px solid #1f6feb; border-radius: 4px; }
+    button.danger { background: #d83a3a; color: white; border: 1px solid #d83a3a; border-radius: 4px; }
+    button[disabled] { opacity: 0.55; cursor: progress; }
+    button.is-busy::after {
+      content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 6px;
+      border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+      vertical-align: -1px; animation: saga-spin 0.7s linear infinite;
+    }
+    @keyframes saga-spin { to { transform: rotate(360deg); } }
+    .row { display: flex; gap: 16px; }
+    .row > * { flex: 1; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .task-list { list-style: none; padding: 0; margin: 0; }
+    .task-list li {
+      padding: 8px; border-bottom: 1px solid #eee;
+      display: flex; align-items: flex-start; gap: 8px;
+    }
+    .task-list li:hover { background: #f5f5f5; }
+    .task-list .task-body { flex: 1; min-width: 0; cursor: pointer; }
+    .task-list .task-delete {
+      flex: 0 0 auto; padding: 2px 8px; font-size: 12px;
+      background: transparent; border: 1px solid #d0d0d0;
+      color: #a02020; border-radius: 4px; cursor: pointer;
+    }
+    .task-list .task-delete:hover { background: #fbe6e6; border-color: #d83a3a; }
+    .pill { display: inline-block; padding: 2px 6px; font-size: 11px; border-radius: 4px; background: #eef; color: #224; margin-left: 6px; }
+    pre { background: #f7f7f7; padding: 8px; border-radius: 4px; overflow: auto; font-size: 12px; }
+    .muted { color: #888; font-size: 12px; }
+    .ok { color: #2a8a2a; }
+    .warn { color: #b85c00; }
+    .err { color: #c33; }
+
+    /* run timeline */
+    .timeline { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+    .step-card {
+      border: 1px solid #d0d0d0; border-radius: 6px; padding: 12px;
+      display: grid; grid-template-columns: 40px 1fr 160px; gap: 12px; align-items: start;
+    }
+    .step-card .step-idx {
+      width: 32px; height: 32px; border-radius: 50%;
+      background: #eef; color: #224; font-weight: 600;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 13px;
+    }
+    .step-card.ok .step-idx { background: #dff5df; color: #1c6b1c; }
+    .step-card.warn .step-idx { background: #fde9c9; color: #7a4a00; }
+    .step-card.err .step-idx { background: #fbdcdc; color: #8a1c1c; }
+    .step-card .step-body { min-width: 0; }
+    .step-card .step-title { font-weight: 600; margin-bottom: 4px; }
+    .step-card .step-meta { font-size: 12px; color: #666; }
+    .step-card .step-detail-line { font-size: 12px; margin-top: 4px; word-break: break-all; }
+    .step-card .step-shot { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+    .step-card .step-shot img {
+      width: 160px; max-height: 100px; object-fit: cover;
+      border: 1px solid #ccc; border-radius: 4px; cursor: pointer;
+      background: repeating-linear-gradient(45deg,#f5f5f5,#f5f5f5 8px,#eee 8px,#eee 16px);
+    }
+    .step-card .step-shot .no-shot { color: #aaa; font-size: 12px; }
+    .lightbox-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.75);
+      display: flex; align-items: center; justify-content: center; z-index: 999;
+    }
+    .lightbox-backdrop img { max-width: 92vw; max-height: 92vh; box-shadow: 0 4px 24px rgba(0,0,0,0.5); }
+  </style>
+</head>
+<body>
+  <h1>Saga · 内容装配与公众号草稿控制台</h1>
+
+  <section>
+    <h2>新建任务</h2>
+    <div class="row">
+      <div>
+        <label>输入类型</label>
+        <select id="input-type">
+          <option value="article_text">article_text</option>
+          <option value="article_link">article_link</option>
+          <option value="title_brief">title_brief</option>
+        </select>
+      </div>
+      <div>
+        <label>标题提示（可选）</label>
+        <input id="title-hint" placeholder="例如：本周技术周报" />
+      </div>
+      <div>
+        <label>来源链接（可选）</label>
+        <input id="source-url" placeholder="https://..." />
+      </div>
+    </div>
+    <label style="margin-top: 8px;">正文 / 链接 / 摘要</label>
+    <textarea id="content" placeholder="贴入文章正文，或者只给一个标题，或者给一个链接"></textarea>
+    <div style="margin-top: 8px;"><button id="btn-create" class="primary" onclick="createTask()">创建草稿包</button></div>
+  </section>
+
+  <div class="grid">
+    <section>
+      <h2>任务列表</h2>
+      <div style="display:flex; gap:8px; margin-bottom:8px;">
+        <button onclick="loadTasks()">刷新</button>
+        <button class="danger" onclick="deleteAllTasks()">清空全部</button>
+      </div>
+      <ul class="task-list" id="task-list"></ul>
+    </section>
+
+    <section>
+      <h2>任务详情</h2>
+      <div id="task-detail" class="muted">从左侧选择一个任务以查看详情。</div>
+    </section>
+  </div>
+
+  <section>
+    <h2>运行历史</h2>
+    <div id="run-detail" class="muted">触发发布后这里会展示步骤、动作事件、观测与校验。</div>
+  </section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+const busyLocks = new Set();
+let currentTaskId = null;
+
+async function withBusy(lockKey, buttonId, busyLabel, fn) {
+  if (busyLocks.has(lockKey)) return;
+  busyLocks.add(lockKey);
+  const btn = buttonId ? $(buttonId) : null;
+  const originalLabel = btn ? btn.textContent : null;
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add("is-busy");
+    if (busyLabel) btn.textContent = busyLabel;
+  }
+  try {
+    return await fn();
+  } finally {
+    busyLocks.delete(lockKey);
+    // The DOM node may have been re-rendered while we were awaiting; only
+    // touch the button if it is still on the page.
+    if (btn && document.body.contains(btn)) {
+      btn.disabled = false;
+      btn.classList.remove("is-busy");
+      if (originalLabel != null) btn.textContent = originalLabel;
+    }
+  }
+}
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status} ${text}`);
+  }
+  return res.json();
+}
+
+function createTask() {
+  return withBusy("create", "btn-create", "正在生成…", async () => {
+    const payload = {
+      input_type: $("input-type").value,
+      title_hint: $("title-hint").value || null,
+      content: $("content").value,
+      source_url: $("source-url").value || null,
+    };
+    try {
+      const task = await api("/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      await loadTasks();
+      await showTask(task.task_id);
+    } catch (err) {
+      alert("创建失败：" + err.message);
+    }
+  });
+}
+
+async function loadTasks() {
+  const data = await api("/tasks");
+  const list = $("task-list");
+  list.innerHTML = "";
+  for (const task of data.tasks) {
+    const li = document.createElement("li");
+    const body = document.createElement("div");
+    body.className = "task-body";
+    body.onclick = () => showTask(task.task_id);
+    body.innerHTML = `
+      <strong>${escapeHTML(task.content_package_title || task.title_hint || "(无标题)")}</strong>
+      <span class="pill">${escapeHTML(task.status)}</span>
+      <div class="muted">${escapeHTML(task.task_id)} · ${escapeHTML(task.input_type)}</div>
+    `;
+    const del = document.createElement("button");
+    del.className = "task-delete";
+    del.textContent = "删除";
+    del.title = "删除该任务及其所有运行记录";
+    del.onclick = (e) => { e.stopPropagation(); deleteTask(task.task_id); };
+    li.appendChild(body);
+    li.appendChild(del);
+    list.appendChild(li);
+  }
+}
+
+async function deleteTask(taskId) {
+  if (!confirm(`确定删除任务 ${taskId}？\n将同时删除该任务的所有运行记录与截图。`)) return;
+  try {
+    await api(`/tasks/${taskId}`, { method: "DELETE" });
+  } catch (err) {
+    alert("删除失败：" + err.message);
+    return;
+  }
+  if (currentTaskId === taskId) {
+    currentTaskId = null;
+    $("task-detail").innerHTML = '<div class="muted">从左侧选择一个任务以查看详情。</div>';
+    $("run-detail").innerHTML = '<div class="muted">触发发布后这里会展示步骤、动作事件、观测与校验。</div>';
+  }
+  await loadTasks();
+}
+
+async function deleteAllTasks() {
+  const data = await api("/tasks");
+  const tasks = data.tasks || [];
+  if (tasks.length === 0) { alert("当前列表已经是空的。"); return; }
+  if (!confirm(`确定清空全部 ${tasks.length} 个任务？此操作不可撤销。`)) return;
+  const results = await Promise.allSettled(
+    tasks.map(t => api(`/tasks/${t.task_id}`, { method: "DELETE" }))
+  );
+  const failed = results.filter(r => r.status === "rejected");
+  currentTaskId = null;
+  $("task-detail").innerHTML = '<div class="muted">从左侧选择一个任务以查看详情。</div>';
+  $("run-detail").innerHTML = '<div class="muted">触发发布后这里会展示步骤、动作事件、观测与校验。</div>';
+  await loadTasks();
+  if (failed.length > 0) {
+    alert(`清空完成，但有 ${failed.length} 个任务删除失败，请刷新后手动重试。`);
+  }
+}
+
+async function showTask(taskId) {
+  const task = await api(`/tasks/${taskId}`);
+  currentTaskId = taskId;
+  const pkg = task.content_package_json ? JSON.parse(task.content_package_json) : null;
+  const buttons = canConfirm(task)
+    ? `<button id="btn-confirm" class="primary" onclick="confirmTask('${taskId}')">人工确认通过</button>`
+    : "";
+  $("task-detail").innerHTML = `
+    <div><strong>${task.content_package_title || "(无标题)"}</strong> <span class="pill">${task.status}</span></div>
+    <div class="muted">${task.task_id}</div>
+    <div style="margin: 8px 0;"><button id="btn-publish" class="primary" onclick="publish('${taskId}')">触发发布</button> ${buttons}</div>
+    <h3 style="font-size: 14px;">草稿包</h3>
+    ${pkg ? renderPackage(pkg) : '<div class="muted">尚未生成草稿包</div>'}
+    <h3 style="font-size: 14px;">图片资产</h3>
+    ${renderAssets(task.image_assets)}
+  `;
+  if (task.runs && task.runs.length > 0) {
+    showRun(task.runs[task.runs.length - 1].run_id);
+  }
+}
+
+function canConfirm(task) {
+  return ["publish_requested", "needs_human_confirmation"].includes(task.status);
+}
+
+function renderPackage(pkg) {
+  const blocks = (pkg.body_blocks || []).map(b => {
+    if (b.type === "heading") return `<h4>${escapeHTML(b.text || "")}</h4>`;
+    if (b.type === "summary") return `<blockquote>${escapeHTML(b.text || "")}</blockquote>`;
+    return `<p>${escapeHTML(b.text || "")}</p>`;
+  }).join("");
+  return `
+    <div><em>${escapeHTML(pkg.summary || "")}</em></div>
+    ${blocks}
+    ${pkg.cover_image ? `<div class="muted">封面：${pkg.cover_image.source} · ${pkg.cover_image.path}</div>` : ""}
+  `;
+}
+
+function renderAssets(assets) {
+  if (!assets || assets.length === 0) return '<div class="muted">无图片资产</div>';
+  return assets.map(a => `
+    <div class="muted">${a.role} · ${a.source} · ${a.path}</div>
+  `).join("");
+}
+
+function publish(taskId) {
+  return withBusy(`publish:${taskId}`, "btn-publish", "正在发布…", async () => {
+    try {
+      const res = await api(`/tasks/${taskId}/publish`, { method: "POST" });
+      showRun(res.run_id);
+      await showTask(taskId);
+    } catch (err) {
+      alert("发布失败：" + err.message);
+    }
+  });
+}
+
+function confirmTask(taskId) {
+  return withBusy(`confirm:${taskId}`, "btn-confirm", "确认中…", async () => {
+    try {
+      await api(`/tasks/${taskId}/confirm`, { method: "POST" });
+      await showTask(taskId);
+    } catch (err) {
+      alert("确认失败：" + err.message);
+    }
+  });
+}
+
+async function showRun(runId) {
+  const run = await api(`/runs/${runId}`);
+  const eventsByStep = groupBy(run.action_events || [], "step_id");
+  const obsByStep = groupBy(run.observations || [], "step_id");
+  const verByStep = groupBy(run.verifications || [], "step_id");
+
+  const steps = (run.steps || []).slice().sort((a, b) => a.step_order - b.step_order);
+  const cards = steps.map(step => {
+    const evs = eventsByStep[step.step_id] || [];
+    const obs = obsByStep[step.step_id] || [];
+    const vers = verByStep[step.step_id] || [];
+    const level = statusLevel(step.status, vers[0] && vers[0].status);
+    const detailLines = evs.map(e => {
+      const detail = e.details_json ? safeParseJSON(e.details_json) : null;
+      const detailStr = detail ? summarizeDetails(detail) : "";
+      return `<div class="step-detail-line"><span class="muted">${e.action_name}</span> · <span class="${statusClass(e.status)}">${e.status}</span>${detailStr ? " · " + escapeHTML(detailStr) : ""}</div>`;
+    }).join("");
+    const verLines = vers.map(v => `<div class="step-detail-line"><span class="muted">verify</span> · <span class="${statusClass(v.status)}">${v.status}</span> · ${escapeHTML(v.reason || "")}${v.retryable ? " · retryable" : ""}</div>`).join("");
+    const lastObs = obs[obs.length - 1];
+    const shotHTML = renderShot(runId, lastObs);
+    const retryable = step.status !== "completed" && step.status !== "pending";
+    const retryHTML = retryable
+      ? `<div style="margin-top:6px;"><button id="btn-retry-${step.step_id}" onclick="retryStep('${runId}','${step.step_id}')">重试从此步开始</button></div>`
+      : "";
+    return `
+      <div class="step-card ${level}">
+        <div class="step-idx">${step.step_order}</div>
+        <div class="step-body">
+          <div class="step-title">${escapeHTML(step.step_name)} <span class="pill ${statusClass(step.status)}">${step.status}</span></div>
+          <div class="step-meta">step_id ${step.step_id}${lastObs && lastObs.page_state ? " · page_state " + escapeHTML(lastObs.page_state) : ""}${lastObs && lastObs.page_url ? " · " + escapeHTML(truncate(lastObs.page_url, 80)) : ""}</div>
+          ${detailLines}
+          ${verLines}
+          ${retryHTML}
+        </div>
+        <div class="step-shot">${shotHTML}</div>
+      </div>
+    `;
+  }).join("");
+
+  $("run-detail").innerHTML = `
+    <div><strong>Run ${run.run_id}</strong> <span class="pill">${run.status}</span></div>
+    <div class="muted">steps: ${steps.length} · action_events: ${(run.action_events || []).length} · verifications: ${(run.verifications || []).length}</div>
+    <div class="timeline">${cards || '<div class="muted">这个 run 还没有步骤记录。</div>'}</div>
+  `;
+}
+
+function retryStep(runId, stepId) {
+  return withBusy(`retry:${stepId}`, `btn-retry-${stepId}`, "重试中…", async () => {
+    try {
+      const res = await api(`/runs/${runId}/steps/${stepId}/retry`, { method: "POST" });
+      // res.task_id is set by _run_snapshot; refresh both panels.
+      if (res.task_id) await showTask(res.task_id);
+      await showRun(runId);
+    } catch (err) {
+      alert("重试失败：" + err.message);
+    }
+  });
+}
+
+function renderShot(runId, obs) {
+  if (!obs || !obs.screenshot_path) return '<div class="no-shot">无截图</div>';
+  const fname = obs.screenshot_path.split(/[\\/]/).pop();
+  if (!fname) return '<div class="no-shot">无截图</div>';
+  const url = `/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(fname)}`;
+  return `<img src="${url}" alt="${escapeHTML(fname)}" title="${escapeHTML(fname)}" onclick="openLightbox('${url}')" /><span class="muted">${escapeHTML(fname)}</span>`;
+}
+
+function openLightbox(url) {
+  const div = document.createElement("div");
+  div.className = "lightbox-backdrop";
+  div.onclick = () => div.remove();
+  div.innerHTML = `<img src="${url}" />`;
+  document.body.appendChild(div);
+}
+
+function groupBy(items, key) {
+  const out = {};
+  for (const item of items) {
+    const k = item[key];
+    if (!out[k]) out[k] = [];
+    out[k].push(item);
+  }
+  return out;
+}
+
+function safeParseJSON(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+function summarizeDetails(detail) {
+  const parts = [];
+  for (const [k, v] of Object.entries(detail)) {
+    if (v == null) continue;
+    const s = typeof v === "string" ? v : JSON.stringify(v);
+    parts.push(`${k}=${truncate(s, 60)}`);
+  }
+  return parts.join(" ");
+}
+
+function truncate(text, max) {
+  const s = String(text);
+  return s.length > max ? s.slice(0, max) + "…" : s;
+}
+
+function statusLevel(stepStatus, verStatus) {
+  if (stepStatus === "completed" && (verStatus === "success" || !verStatus)) return "ok";
+  if (stepStatus === "needs_human_confirmation" || verStatus === "needs_human_confirmation") return "warn";
+  if (stepStatus === "retryable_failure" || verStatus === "retryable_failure") return "warn";
+  return "err";
+}
+
+function statusClass(status) {
+  if (status === "completed" || status === "success" || status === "ok") return "ok";
+  if (status === "needs_human_confirmation" || status === "retryable_failure") return "warn";
+  return "err";
+}
+
+function escapeHTML(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+loadTasks();
+</script>
+</body>
+</html>

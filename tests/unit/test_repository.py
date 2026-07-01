@@ -231,3 +231,68 @@ def test_repository_persists_image_assets(tmp_path: Path):
     assert [a["asset_id"] for a in assets] == ["img_one", "img_two"]
     assert assets[1]["source_url"] == "https://example.com/b.png"
     assert assets[1]["content_hash"] == "abc123"
+
+
+def test_repository_delete_task_cascades(tmp_path: Path):
+    repo = Repository(tmp_path / "app.db")
+    repo.init_db()
+    task = repo.create_task(
+        input_type="article_text",
+        content="hello",
+        title_hint=None,
+        source_url=None,
+    )
+    other = repo.create_task(
+        input_type="article_text",
+        content="stay",
+        title_hint=None,
+        source_url=None,
+    )
+    run = repo.create_task_run(task["task_id"])
+    step = repo.create_step(run["run_id"], "fill_title", 1)
+    repo.create_action_event(
+        run_id=run["run_id"],
+        step_id=step["step_id"],
+        action_name="fill_title",
+        status="ok",
+        details={"title": "T"},
+    )
+    repo.create_observation(
+        run_id=run["run_id"],
+        step_id=step["step_id"],
+        page_state="editor_opened",
+        page_url=None,
+        screenshot_path=None,
+        ocr_text="",
+    )
+    repo.create_verification(
+        run_id=run["run_id"],
+        step_id=step["step_id"],
+        status="success",
+        reason="ok",
+        retryable=False,
+    )
+    repo.save_image_assets(
+        task["task_id"],
+        [{"asset_id": "img_x", "role": "body", "source": "user_supplied", "path": "/tmp/x.png"}],
+    )
+
+    result = repo.delete_task(task["task_id"])
+
+    assert result == {"deleted": True, "run_ids": [run["run_id"]]}
+    assert repo.get_task(task["task_id"]) is None
+    assert repo.list_task_runs(task["task_id"]) == []
+    assert repo.list_steps(run["run_id"]) == []
+    assert repo.list_action_events(run["run_id"]) == []
+    assert repo.list_observations(run["run_id"]) == []
+    assert repo.list_verifications(run["run_id"]) == []
+    assert repo.list_image_assets(task["task_id"]) == []
+    # Untouched siblings survive.
+    assert repo.get_task(other["task_id"]) is not None
+
+
+def test_repository_delete_task_missing_returns_false(tmp_path: Path):
+    repo = Repository(tmp_path / "app.db")
+    repo.init_db()
+    result = repo.delete_task("task_missing")
+    assert result == {"deleted": False, "run_ids": []}

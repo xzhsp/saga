@@ -1,7 +1,9 @@
 from pathlib import Path
 from typing import Any, Callable
+import shutil
 
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ValidationError
 
 from agent_service.content_pipeline.assembler import build_content_package
@@ -67,6 +69,39 @@ def get_task(task_id: str, request: Request):
     return {**task, "runs": runs, "image_assets": images}
 
 
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_200_OK)
+def delete_task(task_id: str, request: Request):
+    """Delete a task, all of its runs, and their on-disk artifacts.
+
+    Only touches artifact directories under `artifact_root`; the login
+    session under `SAGA_PLAYWRIGHT_USER_DATA` is untouched.
+    """
+    repo = request.app.state.repository
+    result = repo.delete_task(task_id)
+    if not result["deleted"]:
+        raise HTTPException(status_code=404, detail="task_not_found")
+
+    artifact_root: Path = request.app.state.artifact_root
+    removed_dirs: list[str] = []
+    for run_id in result["run_ids"]:
+        run_dir = (artifact_root / run_id).resolve()
+        # Defense-in-depth: only rmtree paths that are actually children
+        # of artifact_root, in case a run_id ever contains path traversal.
+        try:
+            run_dir.relative_to(artifact_root.resolve())
+        except ValueError:
+            continue
+        if run_dir.exists() and run_dir.is_dir():
+            shutil.rmtree(run_dir, ignore_errors=True)
+            removed_dirs.append(str(run_dir))
+    return {
+        "task_id": task_id,
+        "deleted": True,
+        "run_ids": result["run_ids"],
+        "removed_dirs": removed_dirs,
+    }
+
+
 @router.get("/runs/{run_id}")
 def get_run(run_id: str, request: Request):
     repo = request.app.state.repository
@@ -80,6 +115,20 @@ def get_run(run_id: str, request: Request):
         "observations": repo.list_observations(run_id),
         "verifications": repo.list_verifications(run_id),
     }
+
+
+@router.get("/runs/{run_id}/artifacts/{filename}")
+def get_run_artifact(run_id: str, filename: str, request: Request) -> FileResponse:
+    if "/" in filename or "\\" in filename or filename in {"", ".", ".."}:
+        raise HTTPException(status_code=400, detail="invalid_filename")
+    artifact_root: Path = request.app.state.artifact_root
+    run_dir = (artifact_root / run_id).resolve()
+    target = (run_dir / filename).resolve()
+    if not str(target).startswith(str(run_dir) + "/") and target != run_dir:
+        raise HTTPException(status_code=400, detail="path_escape")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="artifact_not_found")
+    return FileResponse(str(target))
 
 
 @router.post("/tasks/{task_id}/confirm", status_code=status.HTTP_200_OK)
@@ -122,33 +171,151 @@ def publish_task(task_id: str, request: Request):
     runtime.start()
 
     pipeline = _build_pipeline(runtime, content_package)
+
+    final_run_status, final_task_status = _execute_pipeline(
+        repo=repo,
+        run_id=run["run_id"],
+        pipeline=pipeline,
+        guard=guard,
+        runtime=runtime,
+        verifier=verifier,
+        start_step_order=1,
+    )
+
+    repo.update_run_status(run["run_id"], final_run_status)
+    repo.update_task_status(task_id, final_task_status)
+
+    return _run_snapshot(repo, task_id, run["run_id"], final_task_status)
+
+
+@router.post(
+    "/runs/{run_id}/steps/{step_id}/retry", status_code=status.HTTP_202_ACCEPTED
+)
+def retry_step(run_id: str, step_id: str, request: Request):
+    """Re-execute the entire pipeline for `run_id`, preserving step_ids.
+
+    Even though the endpoint is named per-step (so the UI can offer a
+    button next to a failing step), the actual semantics is "resume this
+    run from the beginning". Pipeline steps have real dependencies —
+    e.g. save_draft requires the editor to be open — so running just the
+    failed step in a fresh runtime would fail with needs_editor. Reusing
+    existing step_ids keeps the run's history linear while the runtime
+    state is rebuilt end-to-end.
+    """
+    repo = request.app.state.repository
+    run = repo.get_task_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run_not_found")
+    steps = repo.list_steps(run_id)
+    target = next((s for s in steps if s["step_id"] == step_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="step_not_found")
+    if target["status"] == "completed":
+        raise HTTPException(status_code=409, detail="step_already_completed")
+
+    task = repo.get_task(run["task_id"])
+    if task is None:
+        raise HTTPException(status_code=404, detail="task_not_found")
+    content_package_json = task.get("content_package_json")
+    if not content_package_json:
+        raise HTTPException(status_code=409, detail="content_package_missing")
+    try:
+        content_package = ContentPackage.model_validate_json(content_package_json)
+    except ValidationError as exc:
+        raise HTTPException(status_code=409, detail="content_package_invalid") from exc
+
+    guard = SafetyGuard()
+    runtime_factory = request.app.state.runtime_factory
+    runtime = runtime_factory()
+    verifier = Verifier()
+
+    artifact_root: Path = request.app.state.artifact_root
+    run_artifact_dir = artifact_root / run_id
+    runtime.set_run_context(run_id, run_artifact_dir)
+    runtime.start()
+
+    pipeline = _build_pipeline(runtime, content_package)
+    if target["step_order"] > len(pipeline):
+        runtime.stop()
+        raise HTTPException(status_code=409, detail="step_order_out_of_range")
+
+    repo.update_run_status(run_id, "running")
+
+    existing_by_order = {s["step_order"]: s for s in steps}
+
+    final_run_status, final_task_status = _execute_pipeline(
+        repo=repo,
+        run_id=run_id,
+        pipeline=pipeline,
+        guard=guard,
+        runtime=runtime,
+        verifier=verifier,
+        start_step_order=1,
+        existing_steps_by_order=existing_by_order,
+    )
+
+    repo.update_run_status(run_id, final_run_status)
+    repo.update_task_status(run["task_id"], final_task_status)
+
+    return _run_snapshot(repo, run["task_id"], run_id, final_task_status)
+
+
+def _execute_pipeline(
+    *,
+    repo,
+    run_id: str,
+    pipeline: list[tuple[str, Callable[[], dict[str, Any]], dict[str, Any] | None]],
+    guard: SafetyGuard,
+    runtime: Any,
+    verifier: Verifier,
+    start_step_order: int,
+    existing_steps_by_order: dict[int, dict[str, Any]] | None = None,
+) -> tuple[str, str]:
+    """Run the pipeline from `start_step_order` and return final statuses.
+
+    Splits out of `publish_task` so `retry_step` can reuse the same loop
+    on an existing run. When `existing_steps_by_order` is provided, we
+    reuse the previously-created step row (same step_id) instead of
+    inserting a duplicate — this keeps the run history linear.
+    """
     final_run_status = "completed"
     final_task_status = "publish_requested"
-
     try:
-        for step_order, (action_name, executor, details) in enumerate(pipeline, start=1):
+        for step_order, (action_name, executor, details) in enumerate(
+            pipeline, start=1
+        ):
+            if step_order < start_step_order:
+                continue
+
             decision = guard.evaluate(action_name)
             if decision["decision"] != "allow":
-                repo.update_run_status(run["run_id"], "blocked")
                 final_run_status = "blocked"
                 final_task_status = "blocked"
                 break
 
             before_observation = runtime.capture_observation()
-            step = repo.create_step(run["run_id"], action_name, step_order)
+            step_record = (existing_steps_by_order or {}).get(step_order)
+            if step_record is None:
+                step_record = repo.create_step(run_id, action_name, step_order)
+            else:
+                # Re-executing an existing row; drop it back to pending so
+                # the UI reflects the retry immediately.
+                repo.update_step_status(step_record["step_id"], "pending")
+            step_id = step_record["step_id"]
+
             result = executor()
             after_observation = runtime.capture_observation()
 
             repo.create_action_event(
-                run_id=run["run_id"],
-                step_id=step["step_id"],
+                run_id=run_id,
+                step_id=step_id,
                 action_name=action_name,
                 status=result["status"],
                 details=details,
             )
             repo.create_observation(
-                run_id=run["run_id"],
-                step_id=step["step_id"],
+                run_id=run_id,
+                step_id=step_id,
                 **after_observation,
             )
             verification = verifier.verify(
@@ -158,37 +325,39 @@ def publish_task(task_id: str, request: Request):
                 action_result=result,
             )
             repo.create_verification(
-                run_id=run["run_id"],
-                step_id=step["step_id"],
+                run_id=run_id,
+                step_id=step_id,
                 status=verification.status,
                 reason=verification.reason,
                 retryable=verification.retryable,
             )
 
             if verification.status == "success":
-                repo.update_step_status(step["step_id"], "completed")
+                repo.update_step_status(step_id, "completed")
                 guard.record_success()
                 continue
 
-            repo.update_step_status(step["step_id"], verification.status)
+            repo.update_step_status(step_id, verification.status)
             guard.record_failure()
             final_run_status = _run_status_from_verification(verification.status)
             final_task_status = _task_status_from_verification(verification.status)
             break
     finally:
         runtime.stop()
+    return final_run_status, final_task_status
 
-    repo.update_run_status(run["run_id"], final_run_status)
-    repo.update_task_status(task_id, final_task_status)
 
-    steps = repo.list_steps(run["run_id"])
-    action_events = repo.list_action_events(run["run_id"])
-    observations = repo.list_observations(run["run_id"])
-    verifications = repo.list_verifications(run["run_id"])
-    run_record = repo.get_task_run(run["run_id"])
+def _run_snapshot(
+    repo, task_id: str, run_id: str, final_task_status: str
+) -> dict[str, Any]:
+    steps = repo.list_steps(run_id)
+    action_events = repo.list_action_events(run_id)
+    observations = repo.list_observations(run_id)
+    verifications = repo.list_verifications(run_id)
+    run_record = repo.get_task_run(run_id)
     return {
         "task_id": task_id,
-        "run_id": run["run_id"],
+        "run_id": run_id,
         "status": final_task_status,
         "run_status": run_record["status"],
         "steps": steps,

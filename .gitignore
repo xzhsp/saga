@@ -3,3 +3,6 @@
 __pycache__/
 *.pyc
 artifacts/*.db
+.env.local
+.env.local.*
+!.env.local.example

@@ -383,3 +383,49 @@ class Repository:
                 (task_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def delete_task(self, task_id: str) -> dict:
+        """Delete a task and every child row it owns.
+
+        The schema does not use FK cascades (SQLite requires an explicit
+        pragma to honour them) so we do the cascade manually. Returns the
+        list of deleted run_ids so callers can clean up artifact dirs on
+        disk.
+        """
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            existing = conn.execute(
+                "select task_id from tasks where task_id = ?", (task_id,)
+            ).fetchone()
+            if existing is None:
+                return {"deleted": False, "run_ids": []}
+            run_rows = conn.execute(
+                "select run_id from task_runs where task_id = ?", (task_id,)
+            ).fetchall()
+            run_ids = [row["run_id"] for row in run_rows]
+            if run_ids:
+                placeholders = ",".join("?" * len(run_ids))
+                conn.execute(
+                    f"delete from verifications where run_id in ({placeholders})",
+                    run_ids,
+                )
+                conn.execute(
+                    f"delete from observations where run_id in ({placeholders})",
+                    run_ids,
+                )
+                conn.execute(
+                    f"delete from action_events where run_id in ({placeholders})",
+                    run_ids,
+                )
+                conn.execute(
+                    f"delete from steps where run_id in ({placeholders})", run_ids
+                )
+                conn.execute(
+                    f"delete from task_runs where run_id in ({placeholders})",
+                    run_ids,
+                )
+            conn.execute(
+                "delete from image_assets where task_id = ?", (task_id,)
+            )
+            conn.execute("delete from tasks where task_id = ?", (task_id,))
+        return {"deleted": True, "run_ids": run_ids}

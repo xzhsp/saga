@@ -196,3 +196,144 @@
 - 项目第一次具备「在你本机跑出真实公众号草稿」的可重复路径
 - 扫码登录这一步从发布流程里隔离出来，session 过期不会拖死整条管线
 - 把 `publishing-safety.md` 的「绝不自动点最终发布」从代码约束延伸到 demo 文档约束
+
+## [2026-07-01] implementation | 校准编辑器 URL 与真实 selector（个人订阅号）
+
+首次抓取真实 DOM 后发现原来硬编码的 `?action=edit&type=10&isMul=1` 已被微信重定向回首页，编辑器路径必须带当前登录 token。基于抓到的真实页面（`media/appmsg_edit_v2_gray.html`，个人订阅号）把 selector 与 URL 拼装口径全面校准。
+
+主要变更：
+
+- `publishing_runtime/selectors.py`：删除失效的 `new_article_url` / `title_input` / `body_editor`，引入 `home_url` + `editor_url_template`（含 `{token}` 占位）；把标题、摘要、正文 iframe、"保存为草稿"按钮、"已保存" toast 都替换为真实 id/name 锚点
+- `publishing_runtime/playwright_runtime.py`：`open_wechat_editor` 改为「先进首页 → 从 URL/HTML 里正则出 token → 用 token 拼编辑器 URL 二次跳转」；`fill_title` 走 ProseMirror `contenteditable` 覆盖层（真实标题不是 textarea 而是富文本 div）；`fill_body_blocks` 通过 `frame_locator` 进 UEditor iframe 再填 body
+- `scripts/open_wechat_editor.py`：新增 helper，用持久化 session 打开真实编辑器并保持窗口，方便未来抓 DOM 校对
+- `scripts/run_demo.sh`：Chromium 探测改为按具体二进制路径判断，避免"缓存目录存在但里面空的"这类假阳性跳过安装
+
+意义：
+
+- 运行时 URL 从"猜的旧参数"变成"运行时反解"，账号切换或 token 轮换后不再回退到首页
+- ProseMirror + iframe 是订阅号编辑器的两个大坑，一次到位；后续再遇到 selector 漂移只需要动 `selectors.py` 一个文件
+- 落地路径向"真实公众号可保存草稿"再进一步，`--real` 模式此后有真实收敛可能
+
+
+## [2026-07-01] implementation | 修正正文编辑器 selector（mock-iframe 而非真 iframe）
+
+首次真机跑 `--real` 时正文 `fill` 在 30s 后超时，堆栈显示 `waiting for locator("body.ProseMirror, body[contenteditable]")`。抓真实 DOM 后确认：`#edui1_iframeholder` 里其实是 UEditor 自绘的 `.mock-iframe` div，**并不是**真的 `<iframe>`，所以 `frame_locator("#edui1_iframeholder iframe")` 永远等不到。
+
+主要变更：
+
+- `publishing_runtime/selectors.py`：删除 `body_editor_frame`，`body_editor_content` 改为 `#edui1_iframeholder div.ProseMirror[contenteditable=true]`（直接定位 mock-iframe 内的 ProseMirror 编辑区）
+- `publishing_runtime/playwright_runtime.py`：`fill_body_blocks` 弃用 `frame_locator`，改为 `page.eval_on_selector(...)` 直接把 HTML 塞进 `el.innerHTML` 并 dispatch `input` 事件（ProseMirror 需要 input 事件才认变更）；`page.fill` 只作为纯文本兜底
+- `tests/unit/test_playwright_runtime.py`：`FakePage` 增加 `eval_on_selector`，覆盖新路径
+
+意义：
+
+- `--real` 路径下"正文长时间超时 → 500"的阻塞点解除
+- 明确了微信订阅号编辑器目前是 ProseMirror-in-mock-iframe，后续再遇到富文本注入问题只需要动这一层
+
+## [2026-07-01] implementation | 控制台增加运行时间轴与截图查看
+
+「运行历史」原来只是"步骤名 + 状态"两列表和一堆没有归属的校验字符串，`--real` 成功后没法直观确认每一步真的落到了页面上。现在把它改成时间轴视图，把每步的 action_event、verification、observation（含截图）都聚合到同一张卡片上。
+
+主要变更：
+
+- `api/tasks.py`：新增 `GET /runs/{run_id}/artifacts/{filename}`，只放行 `artifact_root/{run_id}/` 下的文件，禁止 `..` 与斜杠等路径逃逸
+- `desktop/static/index.html`：`showRun` 全面重写；每个 step 一张卡片，展示 step_id / page_state / page_url、动作 details、验证 reason，右侧内嵌该步 observation 的截图缩略图，点开是全屏 lightbox；成功 / 需人工 / 失败用颜色区分
+- `tests/integration/test_task_api.py`：新增 artifact 正常返回 + 路径逃逸拒绝两条集成测试
+
+意义：
+
+- 第一次可以直接在浏览器里逐步核对"每一步的截图是不是真的推进了"，回答之前口头说的"截图有没有断层"
+- artifact 服务口径固定（只走 `artifact_root/{run_id}/`），后续接 Electron 或远程访问时可以直接复用
+- 排查 selector 漂移、`ok 但页面没变化` 这类静默失败的成本从"翻文件系统"降到"点缩略图"
+
+## [2026-07-01] implementation | `.env.local` 自动加载，接入 DeepSeek V4
+
+用户已经充值 DeepSeek V4，希望不用每次 shell 里手动 `export` 一堆 `SAGA_*` / `OPENAI_*` 变量。选择方案 1：让 `scripts/run_demo.sh` 自动加载仓库根的 `.env.local`，一次配置、长期复用。
+
+主要变更：
+
+- `scripts/run_demo.sh`：`cd "$ROOT"` 之后、装依赖之前，自动 `set -a; source "$ENV_FILE"; set +a`；路径由 `SAGA_ENV_FILE` 覆写，默认 `$ROOT/.env.local`。同时补上"CLI flag > 文件 > shell env > 默认值"的优先级——`--simulator` / `--real` 会置 `SAGA_RUNTIME_CLI_OVERRIDE=1`，压过 `.env.local` 里的 `SAGA_PUBLISHING_RUNTIME`。
+- 新增 `.env.local.example`：默认模板走 DeepSeek V4（`OPENAI_BASE_URL=https://api.deepseek.com`、`SAGA_OPENAI_MODEL=deepseek-chat`），并把 `SAGA_CONTENT_BRAIN` / `SAGA_LLM_PROVIDER` / 可选的 `SAGA_PUBLISHING_RUNTIME` / `SAGA_TEMPLATE_COVER` / `SAGA_DEMO_PORT` 都注释清楚。
+- `.gitignore`：忽略 `.env.local` 和 `.env.local.*`，但保留 `.env.local.example` 入库，确保密钥永远不会被提交。
+- `docs/DEMO.md`：把「切换 LLM 路径」一节整段重写，指向 `cp .env.local.example .env.local`，并列出 DeepSeek 默认块和优先级说明。
+
+意义：
+
+- DeepSeek V4 通过 OpenAI 兼容协议原样接入，不需要改一行 Python
+- 每次开新终端不再需要背下 5 个环境变量，扫码 + `./scripts/run_demo.sh --real` 就够了
+- 保持 `SAGA_CONTENT_BRAIN=rule` 的兜底路径，LLM 失败或未配置时依然能跑闭环
+
+## [2026-07-01] fix | `save_draft` 判定放宽为多信号轮询
+
+用户在 `--real` 上跑到最后一步稳定得到 `save_draft retryable_failure / unexpected_status=retry`。根因是原实现点完「保存为草稿」按钮之后立刻用 `page.is_visible("#js_save_success")` 判定成功——Playwright 的 `is_visible` 是零等待瞬时查询，微信 toast 至少延迟几百毫秒到几秒才渲染，几乎必然错过。个人订阅号编辑器上 toast id 与企业号也不完全一致，光盯一个选择器过脆。
+
+主要变更：
+
+- `publishing_runtime/playwright_runtime.py`：抽出 `_wait_for_save_success(page)`，在 `save_draft_wait_seconds`（默认 8s）内轮询三种信号，任一命中即算成功：
+  1. `save_draft_success_toast`（`#js_save_success`，历史选择器）
+  2. `save_draft_success_text`（`text=/保存成功|已保存|草稿保存成功|保存草稿成功/`，跨账号类型的兜底文案）
+  3. `save_draft_url_marker`（URL 里出现 `appmsgid=`，说明服务端已经分配草稿 id，是个人订阅号上最稳的信号）
+- `publishing_runtime/selectors.py`：把上面三个选择器 + 等待时长收进 `WeChatSelectors`，日后 UI 漂移只需改这一个文件
+- `save_draft` 成功时的 `action_event` 现在会带上 `success_signal=toast|text|url`，方便回溯是哪条判定生效
+
+意义：
+
+- 消除 `--real` 路径最后一步的假 retry；只有当 8 秒内三种信号都拿不到时才回到 retryable_failure
+- 三条信号覆盖了个人订阅号 / 订阅号 / 服务号在不同版本编辑器下常见的成功表现
+- 为后续接 `final_publish`（还是必须人工确认）复用同样的"多信号 + 短等"框架打好基础
+
+## [2026-07-01] fix | 正文注入、图片上传/插入、按步重试
+
+前一轮跑通「保存草稿」后，`--real` 上剩下三块显性缺口：正文长期是空的、封面图从未真的插入、单步失败以后只能整轮重跑。这一轮把它们一起收掉。
+
+主要变更：
+
+- `publishing_runtime/playwright_runtime.py`：
+  - `fill_body_blocks` 改成三段式策略，依次尝试 `execCommand_insertHTML` → 直接赋值 `innerHTML` → `page.fill` 纯文本兜底，然后用 `inner_text` 做非空校验；三条路径全部落空才返回 `status=retry` 并附上 `strategies_tried`，成功的动作事件会带 `strategy` 字段。
+  - `upload_image` 走 `image_uploader_candidates` 白名单，先点工具栏 `image_toolbar_button` 再逐个尝试 `set_input_files`，命中的选择器写进动作事件；没命中返回 `uploader_not_found`。
+  - `insert_image` 抽出 `_confirm_image_modal`，先快点一次「插入」，失败再退回 `image_modal_wait_seconds` 轮询；点不到就返回 `insert_pending`，不再假装成功。
+- `publishing_runtime/selectors.py`：新增 `image_toolbar_button`、`image_uploader_candidates`（tuple）、`image_modal_confirm_button`、`image_modal_thumbnail`、`image_modal_wait_seconds`；老的单一 `image_uploader` 字段下线。
+- `observation/verifier.py`：`uploader_not_found` / `insert_pending` 归入 `retryable_failure`，与 `save_draft` 的多信号策略保持一致的语义。
+- `api/tasks.py`：抽出 `_execute_pipeline()` / `_run_snapshot()`，并新增 `POST /runs/{run_id}/steps/{step_id}/retry`。重试永远从 `step_order=1` 重跑整条流水线，同时通过 `existing_steps_by_order` 复用原有 `step_id`，让运行历史保持线性；已完成的 step 用 409 拒绝，缺失 content_package 也是 409。
+- `desktop/static/index.html`：在运行详情里给非 completed / 非 pending 的每个 step 加上「重试从此步开始」按钮，套原有的 `withBusy` loading 保护，避免用户重复点击。
+- 单测新增 `test_fill_body_blocks_reports_strategy_on_success`、`test_fill_body_blocks_retry_when_no_strategy_lands`；集成测试新增 `test_retry_step_reruns_from_failed_step`、`test_retry_step_rejects_completed_step`。全量 `pytest`：111 passed。
+
+意义：
+
+- 正文不再是空白草稿——落到微信后台时正文块能被 ProseMirror 真正接住，失败也能定位到具体是哪条策略挂了
+- 封面图链路从「静默失败」升级成「显式 retryable_failure + 记录 selector」，个人订阅号编辑器版本漂移时改选择器即可
+- 单步失败以后不用整站重来，前端有 loading + 后端有幂等 step_id 复用，用户能定点重试
+
+## [2026-07-01] fix | 个人订阅号图片模态框：先选缩略图再点确定
+
+`--real` 复跑时，`upload_image` 已经能命中 `input.js_upload_file[type='file']`，但 `insert_image` 稳定地报 `insert_pending / image_modal_confirm_not_clicked`。原因是原来的 `_confirm_image_modal` 只 fast-click 一次「确定」按钮，而个人订阅号的图片选择器模态框会先渲染缩略图，**必须点一下缩略图选中**、`确定`/`下一步`/`插入`按钮才会 enabled 并落到 DOM 里，加上 confirm 按钮的类名和文案在编辑器版本之间会漂移，只盯一个选择器过脆。
+
+主要变更：
+
+- `publishing_runtime/selectors.py`：把 `image_modal_confirm_button` / `image_modal_thumbnail` 展开成两个候选 tuple —— `image_modal_confirm_candidates`（WeUI primary 按钮 + `确定`/`下一步`/`插入` 文案）与 `image_modal_thumbnail_candidates`（`.selected` 优先，其后是常见的 media grid / img-picker / js_image_item / js_img_item）。`image_modal_wait_seconds` 提到 12s，给素材库首次拉取留够时间。
+- `publishing_runtime/playwright_runtime.py`：`_confirm_image_modal` 重写为「先在预算内轮询任一缩略图可见 → 点一下选中 → 遍历 confirm 候选，命中即点」。返回结构从 `bool` 变成 `{clicked, confirm_selector, thumbnail_selector, confirm_tried}`，`insert_image` 把这些诊断字段全部落到动作事件里，运行历史一眼能看到是「哪个 confirm 选择器点上」或者「尝试了哪些但都不可见」。
+- `tests/unit/test_playwright_runtime.py`：`FakePage.is_visible` 感知模态框状态——只要 `uploaded_files` 非空就让 WeUI primary / `js_dialog_confirm` 类选择器返回可见，跟真实编辑器「先上传后弹框」的时序对齐。全量 `pytest`：111 passed。
+
+意义：
+
+- 消除 `--real` 上稳定复现的 `image_modal_confirm_not_clicked`，两张图都能真的插到正文
+- confirm / thumbnail 都收敛到 tuple，日后微信编辑器再改 class 名或按钮文案，只改选择器不改代码
+- 失败态从「一句 `insert_pending`」升级为「confirm_tried 列表 + thumbnail_selector」，下一次漂移能直接从运行历史里读到根因
+
+## [2026-07-01] feature | 任务删除：单条 + 一键清空
+
+`--real` 迭代过程中攒了很多试错任务，前端任务列表已经很长，找不到当前需要的任务。补齐一条删除通道，把「任务 + 所有子记录 + 磁盘截图」一次清干净。
+
+主要变更：
+
+- `storage/repository.py`：新增 `delete_task(task_id)`，手动级联删除 `task_runs / steps / action_events / observations / verifications / image_assets`（SQLite 没有默认 FK 级联），返回 `{deleted, run_ids}` 让上层继续清盘上的产物。
+- `api/tasks.py`：新增 `DELETE /tasks/{task_id}`，除了删库以外还会走 `artifact_root / run_id` 把每个 run 的截图目录 `rmtree`；用 `Path.relative_to` 做防御性校验，避免 `run_id` 出现路径穿越。找不到任务返回 404。
+- `desktop/static/index.html`：任务列表每行右侧多一个「删除」小按钮（`stopPropagation` 避免误触选中）；面板顶部新增「清空全部」按钮，二次确认后 `Promise.allSettled` 并发删所有任务；如果当前 `currentTaskId` 被删掉，任务详情和运行历史两栏自动清空回到默认提示。
+- 单测新增 `test_repository_delete_task_cascades` / `test_repository_delete_task_missing_returns_false`；集成测试新增 `test_delete_task_removes_task_and_artifacts` / `test_delete_task_missing_returns_404`。全量 `pytest`：115 passed。
+
+意义：
+
+- 前端列表可以随时清干净，本地调试节奏更快
+- 只清 `artifact_root` 下的 run 目录，登录态所在的 `SAGA_PLAYWRIGHT_USER_DATA` 不受影响，扫码不会被顺手作废
+- 级联走 repository 层，未来接入 `POST /tasks/purge` 之类的批量接口时不用再写一遍
+

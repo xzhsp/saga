@@ -337,3 +337,73 @@
 - 只清 `artifact_root` 下的 run 目录，登录态所在的 `SAGA_PLAYWRIGHT_USER_DATA` 不受影响，扫码不会被顺手作废
 - 级联走 repository 层，未来接入 `POST /tasks/purge` 之类的批量接口时不用再写一遍
 
+## [2026-07-01] design | 引入 Skills / Middleware / Memory 三个 harness 骨架
+
+在 DeerFlow 2 全量接入被否、Helixent 语言栈不匹配之后，我们选择只借鉴开源 harness 的核心思路，用纯 Python 在 `agent_service` 里长出三块小骨架，Phase 1 只落骨架、不改主链路。
+
+主要变更：
+
+- 新增 wiki 页：`docs/wiki/{zh,en}/skills-system.md`、`middleware.md`、`memory.md`，并把三条条目登记进两个 `index.md`。
+- `content_pipeline/skills.py`：`Skill` / `SkillRegistry`，扫描 `services/agent_service/skills/*/SKILL.md`，只读 YAML frontmatter（`name / description / triggers`）+ Markdown 正文；`match(raw)` 用 `triggers` 命中，`injection_limit` 默认 3；`render_prompt_section` 生成中文引导头 + `### <name>\n<body>` 段。为了不引入 PyYAML，内置一个极简 frontmatter parser，只支持 `key: value` 和一级列表 `- item`。
+- `content_pipeline/middleware.py`：`PipelineContext` dataclass（`task_id / run_id / raw / metrics / extras`）+ `Middleware` Protocol（7 个钩子）+ `MiddlewareChain`，`before_*` 顺序、`after_*` 洋葱、`on_error` 顺序执行且互相隔离；除 `on_error` 外的钩子异常一律被吞掉并写 warning，避免观测挂钩污染主链路。
+- `content_pipeline/memory.py`：`MemoryEntry`（限长 200 字符）+ `MemoryStore(path)`，`load / add / all / match(limit=5)`，加载时丢弃 `category == "safety_override"` 的条目；写入走 `tempfile + os.replace` 原子替换，父目录自动创建；默认按 `created_at desc` 返回，Phase 1 不做语义检索。
+- 新增单测 `test_skills_registry.py`（8）、`test_middleware_chain.py`（7）、`test_memory_store.py`（7），全量 `pytest`：137 passed（原 115 + 22 新增）。
+
+意义：
+
+- Phase 1 只加骨架，`_execute_pipeline` 主链路一行未改，回归风险为零。
+- 与 Helixent / Claude Code 的 `SKILL.md` 生态兼容，未来接入社区技能包不用做格式转换。
+- `MiddlewareChain` 为 Phase 2 把 `SafetyGuard.report_drift` / 时长指标 / langfuse 埋点接入 pipeline 留好了唯一入口。
+- Memory 与 SQLite 分家：SQLite 记「运行时可回放证据」，`~/.saga/memory.json` 记「用户提示层偏好」，语义清晰。
+
+## [2026-07-01] design | Phase 2 起跑线：observation 页面 + 两个种子 skill
+
+在正式开写 Phase 2（`LLMContentBrain` 消费 skills / memory，`_execute_pipeline` 挂 `MiddlewareChain`）之前，先把三层观测的分工文档化，并给 `SkillRegistry` 备一份真实素材。
+
+主要变更：
+
+- 新增 wiki 页：`docs/wiki/{zh,en}/observation.md`，把 `steps` / `verifier` / `middleware` 三层观测的职责边界写死；`SafetyBridgeMiddleware` 的转发规则、drift 阈值、`ctx.metrics` 命名空间约定都定下来，避免 Phase 2 边写边发明术语。两个 `index.md` 都补上了新页链接。
+- 新增种子技能：`services/agent_service/skills/wechat-headline/SKILL.md`（22 字标题、避免问号 / emoji / 标题党词、数字用阿拉伯）和 `wechat-summary/SKILL.md`（60–120 字、以陈述句结尾、去掉「本文将 / 接下来我们」冗余引导语）。两份都遵循 Phase 1 定的 YAML frontmatter + Markdown body 结构。
+- 新增单测 `tests/unit/test_seed_skills.py`（3 例）：验证 `SkillRegistry` 能在真实目录里加载出这两个 skill、`match(article_text)` 都能命中、`render_prompt_section` 把两份正文（含数字 `22` / `120`）都注入进去了。全量 `pytest`：140 passed（原 137 + 新 3）。
+
+意义：
+
+- 三层观测的分工写死，Phase 2 挂 `SafetyBridgeMiddleware` 时不会再纠结「这个判定放在哪一层」。
+- Skills 目录不再是空目录：Phase 2 的 LLM 集成测试有真实素材，`LLMContentBrain` 集成 skills 之后可以直接观测到 prompt 里多出的编辑技巧段。
+- 种子技能只覆盖标题和摘要两个高价值动作，避免过早发明大量规则，等 Phase 2 真正跑起来再迭代。
+
+
+
+
+## [2026-07-01] implementation | Phase 2：SkillRegistry 注入 LLMContentBrain + MiddlewareChain 挂上 _execute_pipeline
+
+在 observation.md 与两个种子 skill 铺完地基后，正式落地 Phase 2 的三条主线：`SkillRegistry` 接入 LLM 大脑、内建中间件成型、`_execute_pipeline` 交给 `MiddlewareChain` 驱动。
+
+主要变更：
+
+- `content_pipeline/llm_brain.py`：`LLMContentBrain.__init__` 新增 `skills: SkillRegistry | None`；`_build_prompt` 在有注册表时把 `render_prompt_section(match(raw))` 拼在最前面。没有匹配到 skill 时保持原始 prompt 不变。
+- `content_pipeline/brain_factory.py`：新增 `skills_dir` 入参，默认读 `SAGA_SKILLS_DIR` 环境变量；默认路径 `services/agent_service/skills`。只有 `SAGA_CONTENT_BRAIN=llm` 分支才会实例化 registry 并加载磁盘目录。
+- `content_pipeline/middlewares.py`：新增内建三件套 `LoggingMiddleware` / `TimingMiddleware` / `SafetyBridgeMiddleware(guard, drift_threshold=3)`。Timing 的 metric key 统一在 `timing.` 命名空间，Safety 把 `record_success` / `record_failure` / `report_drift` 从 pipeline 主循环里搬进中间件，同时把 `safety.drift_hits` 记到 `ctx.metrics`。
+- `api/tasks.py`：`publish_task` / `retry_step` 通过 `_build_default_chain(guard)` + `_build_pipeline_context(task_id, run_id, task)` 组出链和上下文，交给 `_execute_pipeline` 驱动 `before_pipeline / before_action / after_action / on_error / after_pipeline`；主循环里删掉了直接调用 `guard.record_success / record_failure` 的两行。`chain` / `ctx` 都设了默认空值，历史直接调用者仍可跑。`SAGA_DRIFT_THRESHOLD` 支持从环境变量覆盖，默认 3。
+- 新增 `tests/integration/test_pipeline_middleware.py`：用共享 `SafetyGuard` 跑两次 `_execute_pipeline`，验证第一次的 retryable_failure 累积到阈值后触发 `report_drift`，第二次直接被 `evaluate` 判为 `pause` 并短路成 `blocked`；同时校验 `TimingMiddleware` 把 `timing.action.open_wechat_editor_ms` 写进 `ctx.metrics`。
+- 单测覆盖：`test_middlewares.py`（7 例）、`test_llm_brain.py` 新增 2 例覆盖 skill 注入与 no-match 分支；全量 `pytest`：151 passed（Phase 1+seed skills 后是 140，Phase 2 新增 11）。
+
+意义：
+
+- 三层观测终于都通了：steps 记结构、verifier 记裁决、middleware 承担 SafetyGuard/Timing/Logging 的横切分工；主循环回到「决策 → 执行 → 记录 → 中间件通知」的最小骨架。
+- `LLMContentBrain` 已经能吃 skills 目录里的编辑规范，`wechat-headline` / `wechat-summary` 从「种子文档」正式升级成 prompt 的一部分。
+- `SafetyBridgeMiddleware` 让「drift 判定」从 `_execute_pipeline` 的 if-else 里解耦出去，未来接 langfuse、trace、审计都只需要再挂一层 middleware，主循环不再改动。
+
+## [2026-07-02] design | 记录 DeerFlow 可借鉴抽象为延后待办
+
+在自研 harness 已落地的前提下，从 DeerFlow 里进一步抽出 10 项抽象（Plan 一等对象、Streaming Event Bus、Prompt Template Registry、Plan Review Gate、Checkpoint/Resume、Role 拆分、Reflection、Tool Binding、RAG、MCP），逐条判定优先级。★4 项 + ◐3 项进候选池，✗2 项不采纳。
+
+主要变更：
+
+- `docs/wiki/zh/roadmap-mvp.md` 追加「延后待办：DeerFlow 可借鉴抽象清单」小节，记录候选池 + 触发回顾条件（主链路稳定 ≥ 1 周、UI 出现进度诉求、或 3+ 起 checkpoint 缺失事故）。
+- `docs/wiki/en/roadmap-mvp.md` 同步 mirror。
+
+意义：
+
+- 明确当前不做，避免设计漂移；同时保留触发条件，等真实使用信号足够时能有据可依地回来评估。
+- 把 DeerFlow 的价值从「框架依赖」彻底转成「抽象参考清单」，与项目自研定位一致。

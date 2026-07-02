@@ -56,3 +56,26 @@ MVP 成功不是“支持很多平台”，而是：
 - 有明确失败边界
 - 有可追溯执行证据
 - 能支持后续扩展到更多渠道
+
+## 延后待办：DeerFlow 可借鉴抽象清单
+
+DeerFlow 直接集成已放弃，harness 自研已落地。以下是从 DeerFlow 里抽出的其他抽象，等**当前主链路稳定、无明显 bug** 后再回来评估。此清单不是承诺，而是候选池。
+
+优先级排序：
+
+1. **Plan 一等对象**（★）：把 pipeline 从「硬编码步骤序列」升级成结构化 `PublishPlan { steps: [...] }`，供 UI/中间件消费。
+2. **Streaming Event Bus**（★）：`EventBusMiddleware` + SSE endpoint，前端左侧实时显示当前步骤（贴合驻留桌面 agent 产品形态）。
+3. **Prompt Template Registry**（★）：把 `SkillRegistry` 升级为「主模板 + skill 片段 + 变量注入」的 PromptRegistry，模板独立版本化。
+4. **Plan Review Gate**（★）：在 `final_publish` 之外新增可选 `plan_review` 确认关，让用户在执行前看/改草稿。
+5. **Checkpoint / Resume**（★）：新增 `checkpoints` 表，`retry_step` 从最近 checkpoint 恢复而不是从头重跑。
+6. **Role 拆分**（◐）：把 Brain 拆成 Analyzer / Rewriter / Assembler，每个 role 独立模型/评估。Phase 3 及之后再评估。
+7. **Reflection / Re-plan Node**（◐）：verifier 判 retryable_failure 时给 Brain 一次「看观测重写」的机会。等真实失败样本足够后再决策。
+8. **Tool Binding per Role**（◐）：不同 role 绑定不同 tool 集合。依赖 role 拆分先落地。
+9. RAG Provider 配置（✗）：本项目无检索需求。
+10. MCP 外部工具接入（✗）：tool 集合固定，暂无必要。
+
+触发回顾条件：
+
+- 当前 pipeline 在真实微信 Web 场景里稳定运行 ≥ 1 周无高频回归
+- 用户交互出现「看不到进度」「无法在执行前干预」等明确诉求
+- 或有 3+ 起因缺失 checkpoint 造成的重复劳动

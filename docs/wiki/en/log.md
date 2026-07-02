@@ -335,3 +335,73 @@ Why it matters:
 - The task list is trivially reset between debugging sessions.
 - Only `artifact_root` subtrees are removed — `SAGA_PLAYWRIGHT_USER_DATA` (the WeChat login session) stays intact, so users do not have to re-scan the QR code after a cleanup.
 - The cascade lives in the repository layer, so any future batch endpoint (e.g. `POST /tasks/purge`) reuses it without duplication.
+
+## [2026-07-01] design | seed Skills / Middleware / Memory skeletons
+
+After ruling out a full DeerFlow 2 integration (too heavy, wrong shape) and Helixent (wrong language stack), we chose to port only the *ideas* from open-source harnesses and grow three pure-Python skeletons inside `agent_service`. Phase 1 lands the skeletons only; the main pipeline is not touched.
+
+Main changes:
+
+- New wiki pages: `docs/wiki/{zh,en}/skills-system.md`, `middleware.md`, `memory.md`. Both `index.md` files register the three entries.
+- `content_pipeline/skills.py`: `Skill` and `SkillRegistry`. Scans `services/agent_service/skills/*/SKILL.md`, reads YAML frontmatter (`name / description / triggers`) plus a Markdown body. `match(raw)` filters by `triggers`; the default `injection_limit` is 3. `render_prompt_section` produces a Chinese lead-in followed by `### <name>\n<body>` blocks. To avoid pulling in PyYAML, we ship a tiny frontmatter parser that only handles `key: value` and one-level `- item` lists.
+- `content_pipeline/middleware.py`: a `PipelineContext` dataclass (`task_id / run_id / raw / metrics / extras`), a `Middleware` Protocol with seven hooks, and `MiddlewareChain`. `before_*` runs in registration order, `after_*` in reverse (onion model), `on_error` runs in order with per-middleware isolation. Every non-`on_error` hook exception is caught and logged as a warning so observability hooks cannot poison the main path.
+- `content_pipeline/memory.py`: `MemoryEntry` (max 200 chars) plus `MemoryStore(path)` exposing `load / add / all / match(limit=5)`. Entries with `category == "safety_override"` are dropped at load time. Writes go through `tempfile` + `os.replace` for atomicity; the parent directory is auto-created. Phase 1 ranks by `created_at desc` — no semantic retrieval yet.
+- New unit tests: `test_skills_registry.py` (8), `test_middleware_chain.py` (7), `test_memory_store.py` (7). Full `pytest`: 137 passed (previously 115 + 22 new).
+
+Why it matters:
+
+- Phase 1 adds skeletons only. `_execute_pipeline` is unchanged, so regression risk is zero.
+- Compatible with the Helixent / Claude Code `SKILL.md` ecosystem — future community skill packs drop in without conversion.
+- `MiddlewareChain` gives Phase 2 a single ingress for wiring `SafetyGuard.report_drift`, per-stage timing, and future langfuse-style tracing into the pipeline.
+- Memory and SQLite have clean roles: SQLite is "replayable runtime evidence"; `~/.saga/memory.json` is "prompt-layer user preferences". No overlap, no confusion.
+
+## [2026-07-01] design | Phase 2 starting line: observation.md and two seed skills
+
+Before we open Phase 2 (`LLMContentBrain` consuming skills / memory, `_execute_pipeline` wired to `MiddlewareChain`), document the three-layer observation split and seed `SkillRegistry` with real content.
+
+Main changes:
+
+- New wiki page: `docs/wiki/{zh,en}/observation.md`. Locks down the responsibility boundary between `steps` / `verifier` / `middleware`; pins `SafetyBridgeMiddleware`'s forwarding rules, the drift threshold, and the `ctx.metrics` namespace convention so Phase 2 does not invent terminology on the fly. Both `index.md` files register the new page.
+- Two seed skills: `services/agent_service/skills/wechat-headline/SKILL.md` (max 22 CJK chars; avoid question marks, emoji, click-bait words; prefer Arabic numerals) and `wechat-summary/SKILL.md` (60–120 CJK chars; declarative sentence ending; drop filler leads like "本文将 / 接下来我们"). Both follow the YAML frontmatter + Markdown body layout defined in Phase 1.
+- New unit tests `tests/unit/test_seed_skills.py` (3 cases): `SkillRegistry` loads both skills from the real folder, `match(article_text)` hits both, and `render_prompt_section` injects both bodies (including the numeric anchors `22` / `120`). Full `pytest`: 140 passed (previously 137 + 3 new).
+
+Why it matters:
+
+- The three observation layers now have a written contract; Phase 2 will not stall on "which layer owns this decision" when wiring `SafetyBridgeMiddleware`.
+- The skills folder is no longer empty; the Phase 2 LLM integration test will have real content, and once `LLMContentBrain` consumes skills we can directly observe the extra editorial-tips section in the prompt.
+- Seed skills cover only the two highest-value actions (headline, summary). We avoid inventing many rules upfront; Phase 2 iterates once real runs surface failure modes.
+
+
+
+## [2026-07-01] implementation | Phase 2: SkillRegistry into LLMContentBrain + MiddlewareChain wired to _execute_pipeline
+
+With observation.md and the two seed skills in place, Phase 2 lands its three strands: `SkillRegistry` feeding the LLM brain, the built-in middleware trio, and `_execute_pipeline` driven by a `MiddlewareChain`.
+
+Main changes:
+
+- `content_pipeline/llm_brain.py`: `LLMContentBrain.__init__` now takes an optional `skills: SkillRegistry`; `_build_prompt` prepends `render_prompt_section(match(raw))` when a registry is provided. When no skill matches, the prompt is unchanged.
+- `content_pipeline/brain_factory.py`: accepts a `skills_dir` argument, honors the `SAGA_SKILLS_DIR` env var, and defaults to `services/agent_service/skills`. Only the `SAGA_CONTENT_BRAIN=llm` branch instantiates the registry and loads from disk.
+- `content_pipeline/middlewares.py`: introduces the built-in trio `LoggingMiddleware` / `TimingMiddleware` / `SafetyBridgeMiddleware(guard, drift_threshold=3)`. Timing keys live under the `timing.` namespace, and Safety moves `record_success` / `record_failure` / `report_drift` out of the main loop into the middleware, while recording `safety.drift_hits` into `ctx.metrics`.
+- `api/tasks.py`: `publish_task` / `retry_step` build a chain and context via `_build_default_chain(guard)` + `_build_pipeline_context(task_id, run_id, task)` and pass them into `_execute_pipeline`, which now fires `before_pipeline / before_action / after_action / on_error / after_pipeline`. Direct `guard.record_success/failure` calls are removed from the main loop. `chain` / `ctx` default to safe fallbacks so historical direct callers still work. `SAGA_DRIFT_THRESHOLD` can override the drift threshold (default 3).
+- Adds `tests/integration/test_pipeline_middleware.py`: with a shared `SafetyGuard`, running `_execute_pipeline` twice proves that a first-run `retryable_failure` accumulates through `SafetyBridgeMiddleware` and triggers `report_drift`, and the second run is short-circuited to `blocked` by `evaluate`. Also verifies `TimingMiddleware` writes `timing.action.open_wechat_editor_ms` into `ctx.metrics`.
+- Test coverage: `test_middlewares.py` (7 cases), `test_llm_brain.py` gains 2 cases for skill-injection and no-match. Full `pytest`: 151 passed (Phase 1 + seed skills was 140; Phase 2 adds 11).
+
+Why it matters:
+
+- The three observation layers are finally live end-to-end: steps carry structure, the verifier carries decisions, middleware handles the SafetyGuard/Timing/Logging cross-cuts; the main loop is back to "decide → execute → record → notify middleware".
+- `LLMContentBrain` now consumes editorial norms from the skills folder; `wechat-headline` / `wechat-summary` are promoted from seed docs into actual prompt content.
+- `SafetyBridgeMiddleware` decouples drift detection from `_execute_pipeline`'s if-else. Future integrations (langfuse, tracing, audit) only need another middleware — the main loop stays untouched.
+
+## [2026-07-02] design | Record DeerFlow-inspired abstractions as deferred backlog
+
+With the self-authored harness in place, extract 10 further abstractions from DeerFlow (Plan-as-object, Streaming Event Bus, Prompt Template Registry, Plan Review Gate, Checkpoint/Resume, Role Split, Reflection, Tool Binding, RAG, MCP) and score priority. 4 ★ items + 3 ◐ items enter the candidate pool; 2 ✗ items are rejected.
+
+Main changes:
+
+- `docs/wiki/en/roadmap-mvp.md` appends a "Deferred Backlog: DeerFlow-Inspired Abstractions" section covering the candidate pool and revisit triggers (main pipeline stable ≥ 1 week, UI signals about missing progress or intervention, or 3+ incidents from lack of checkpoints).
+- `docs/wiki/zh/roadmap-mvp.md` mirrors the change.
+
+Why it matters:
+
+- Explicitly parks the work to prevent scope drift, while preserving concrete revisit triggers so the return-to-evaluate decision has real signal behind it.
+- Repositions DeerFlow from "framework dependency" to "abstraction reference list", consistent with the project's self-authored stance.

@@ -55,6 +55,18 @@
 - [interface-contracts.md](./interface-contracts.md)  
   模块间接口清单，定义 API、内部服务接口和发布动作接口。
 
+- [skills-system.md](./skills-system.md)  
+  Skills 提示技巧管理层，说明 `SKILL.md` 结构、SkillRegistry 匹配规则和 prompt 注入方式。
+
+- [middleware.md](./middleware.md)  
+  Pipeline 中间件钩子链，说明 before/after/on_error 钩子和 SafetyGuard / 观测点接入方式。
+
+- [memory.md](./memory.md)  
+  轻量记忆层，说明用户偏好和领域约束的持久化格式、匹配规则和注入策略。
+
+- [observation.md](./observation.md)  
+  三层观测分工（steps / verifier / middleware）以及 SafetyBridgeMiddleware 的责任边界。
+
 ## 运维页面
 
 - [log.md](./log.md)  

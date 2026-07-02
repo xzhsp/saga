@@ -56,3 +56,26 @@ MVP success does not mean supporting many platforms. It means:
 - having explicit failure boundaries
 - preserving traceable execution evidence
 - supporting later expansion to more channels
+
+## Deferred Backlog: DeerFlow-Inspired Abstractions
+
+Direct DeerFlow integration is dropped, and the self-authored harness is already in place. The list below captures other abstractions worth extracting from DeerFlow. Revisit only after **the main pipeline is stable and free of visible bugs**. This is a candidate pool, not a commitment.
+
+Priority order:
+
+1. **Plan as a First-Class Object** (★): promote the pipeline from a hard-coded step sequence to a structured `PublishPlan { steps: [...] }` that UI and middleware can consume.
+2. **Streaming Event Bus** (★): `EventBusMiddleware` + SSE endpoint so the desktop app can show current-step progress in real time (natural fit for a resident agent).
+3. **Prompt Template Registry** (★): evolve `SkillRegistry` into a full `PromptRegistry` (main template + skill fragments + variable injection) with template-level versioning.
+4. **Plan Review Gate** (★): add an optional `plan_review` confirmation on top of `final_publish`, letting the user inspect and edit the draft before execution.
+5. **Checkpoint / Resume** (★): introduce a `checkpoints` table so `retry_step` resumes from the latest checkpoint instead of restarting from step one.
+6. **Role Split** (◐): break the Brain into Analyzer / Rewriter / Assembler, each independently swappable and evaluable. Reassess in Phase 3+.
+7. **Reflection / Re-plan Node** (◐): on `retryable_failure`, give the Brain one chance to rewrite the step from observation. Postpone until real failure samples exist.
+8. **Tool Binding per Role** (◐): scope tool sets to specific roles. Depends on the role split above.
+9. RAG Provider Configuration (✗): no retrieval need in this project.
+10. MCP External Tool Integration (✗): tool inventory is fixed; not needed for now.
+
+Revisit triggers:
+
+- pipeline runs cleanly on real WeChat Web for ≥ 1 week with no high-frequency regressions
+- user requests indicate they cannot see progress or cannot intervene before execution
+- or 3+ incidents of duplicated work caused by lack of checkpoints

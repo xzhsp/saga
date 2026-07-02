@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Any, Callable
+import os
 import shutil
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -7,6 +8,16 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ValidationError
 
 from agent_service.content_pipeline.assembler import build_content_package
+from agent_service.content_pipeline.brain import RawInput
+from agent_service.content_pipeline.middleware import (
+    MiddlewareChain,
+    PipelineContext,
+)
+from agent_service.content_pipeline.middlewares import (
+    LoggingMiddleware,
+    SafetyBridgeMiddleware,
+    TimingMiddleware,
+)
 from agent_service.models.content_package import ContentPackage
 from agent_service.observation.verifier import Verifier
 from agent_service.safety.guard import SafetyGuard
@@ -171,6 +182,8 @@ def publish_task(task_id: str, request: Request):
     runtime.start()
 
     pipeline = _build_pipeline(runtime, content_package)
+    chain = _build_default_chain(guard)
+    ctx = _build_pipeline_context(task_id, run["run_id"], task)
 
     final_run_status, final_task_status = _execute_pipeline(
         repo=repo,
@@ -180,6 +193,8 @@ def publish_task(task_id: str, request: Request):
         runtime=runtime,
         verifier=verifier,
         start_step_order=1,
+        chain=chain,
+        ctx=ctx,
     )
 
     repo.update_run_status(run["run_id"], final_run_status)
@@ -243,6 +258,9 @@ def retry_step(run_id: str, step_id: str, request: Request):
 
     existing_by_order = {s["step_order"]: s for s in steps}
 
+    chain = _build_default_chain(guard)
+    ctx = _build_pipeline_context(run["task_id"], run_id, task)
+
     final_run_status, final_task_status = _execute_pipeline(
         repo=repo,
         run_id=run_id,
@@ -252,6 +270,8 @@ def retry_step(run_id: str, step_id: str, request: Request):
         verifier=verifier,
         start_step_order=1,
         existing_steps_by_order=existing_by_order,
+        chain=chain,
+        ctx=ctx,
     )
 
     repo.update_run_status(run_id, final_run_status)
@@ -270,6 +290,8 @@ def _execute_pipeline(
     verifier: Verifier,
     start_step_order: int,
     existing_steps_by_order: dict[int, dict[str, Any]] | None = None,
+    chain: MiddlewareChain | None = None,
+    ctx: PipelineContext | None = None,
 ) -> tuple[str, str]:
     """Run the pipeline from `start_step_order` and return final statuses.
 
@@ -277,9 +299,16 @@ def _execute_pipeline(
     on an existing run. When `existing_steps_by_order` is provided, we
     reuse the previously-created step row (same step_id) instead of
     inserting a duplicate — this keeps the run history linear.
+
+    Middleware (`chain` + `ctx`) is optional; a `None` chain behaves as
+    the empty chain, keeping any historical callers working.
     """
+    active_chain = chain if chain is not None else MiddlewareChain([])
+    active_ctx = ctx if ctx is not None else _fallback_pipeline_context(run_id)
+
     final_run_status = "completed"
     final_task_status = "publish_requested"
+    active_chain.before_pipeline(active_ctx)
     try:
         for step_order, (action_name, executor, details) in enumerate(
             pipeline, start=1
@@ -293,6 +322,7 @@ def _execute_pipeline(
                 final_task_status = "blocked"
                 break
 
+            active_chain.before_action(active_ctx, action_name)
             before_observation = runtime.capture_observation()
             step_record = (existing_steps_by_order or {}).get(step_order)
             if step_record is None:
@@ -332,18 +362,27 @@ def _execute_pipeline(
                 retryable=verification.retryable,
             )
 
+            action_bundle = {
+                "action": action_name,
+                "result": result,
+                "verification": verification,
+            }
+            active_chain.after_action(active_ctx, action_name, action_bundle)
+
             if verification.status == "success":
                 repo.update_step_status(step_id, "completed")
-                guard.record_success()
                 continue
 
             repo.update_step_status(step_id, verification.status)
-            guard.record_failure()
             final_run_status = _run_status_from_verification(verification.status)
             final_task_status = _task_status_from_verification(verification.status)
             break
+    except BaseException as exc:
+        active_chain.on_error(active_ctx, exc)
+        raise
     finally:
         runtime.stop()
+        active_chain.after_pipeline(active_ctx)
     return final_run_status, final_task_status
 
 
@@ -464,3 +503,34 @@ def _task_status_from_verification(status: str) -> str:
     if status == "needs_human_confirmation":
         return "needs_human_confirmation"
     return "publish_failed"
+
+
+def _build_default_chain(guard: SafetyGuard) -> MiddlewareChain:
+    try:
+        drift_threshold = int(os.environ.get("SAGA_DRIFT_THRESHOLD", "3"))
+    except ValueError:
+        drift_threshold = 3
+    return MiddlewareChain(
+        [
+            LoggingMiddleware(),
+            TimingMiddleware(),
+            SafetyBridgeMiddleware(guard, drift_threshold=drift_threshold),
+        ]
+    )
+
+
+def _build_pipeline_context(
+    task_id: str, run_id: str, task: dict[str, Any]
+) -> PipelineContext:
+    raw = RawInput(
+        input_type=task.get("input_type", "text"),
+        content=task.get("content", ""),
+        title_hint=task.get("title_hint"),
+        source_url=task.get("source_url"),
+    )
+    return PipelineContext(task_id=task_id, run_id=run_id, raw=raw)
+
+
+def _fallback_pipeline_context(run_id: str) -> PipelineContext:
+    raw = RawInput(input_type="text", content="")
+    return PipelineContext(task_id="", run_id=run_id, raw=raw)

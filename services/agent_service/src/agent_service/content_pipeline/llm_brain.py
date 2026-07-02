@@ -11,6 +11,7 @@ from agent_service.content_pipeline.brain import (
     RawInput,
 )
 from agent_service.content_pipeline.rule_brain import RuleBasedContentBrain
+from agent_service.content_pipeline.skills import SkillRegistry
 
 
 logger = logging.getLogger(__name__)
@@ -47,18 +48,22 @@ class LLMContentBrain:
       so the publish loop never blocks on flaky LLM output
     - the prompt is intentionally short; richer planning belongs to a
       future DeerFlow adapter, not this minimal client
+    - when a `SkillRegistry` is provided, matched skills are prepended
+      to the base prompt as an editorial-tips section
     """
 
     def __init__(
         self,
         client: LLMClient,
         fallback: RuleBasedContentBrain | None = None,
+        skills: SkillRegistry | None = None,
     ) -> None:
         self._client = client
         self._fallback = fallback or RuleBasedContentBrain()
+        self._skills = skills
 
     def analyze(self, raw: RawInput) -> Outline:
-        prompt = _build_prompt(raw)
+        prompt = self._build_prompt(raw)
         try:
             response = self._client.complete_json(prompt)
             data = _extract_json(response)
@@ -69,6 +74,16 @@ class LLMContentBrain:
         except Exception as exc:  # noqa: BLE001 - LLM clients are external
             logger.warning("llm_brain_unexpected_error reason=%s", exc)
             return self._fallback.analyze(raw)
+
+    def _build_prompt(self, raw: RawInput) -> str:
+        base = _build_prompt(raw)
+        if self._skills is None:
+            return base
+        matched = self._skills.match(raw)
+        section = self._skills.render_prompt_section(matched)
+        if not section:
+            return base
+        return f"{section}\n{base}"
 
 
 def _build_prompt(raw: RawInput) -> str:

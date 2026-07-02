@@ -55,6 +55,18 @@ This index is the English entry point for the project wiki. It helps future desi
 - [interface-contracts.md](./interface-contracts.md)  
   Interface contracts covering APIs, internal module calls, and publishing action interfaces.
 
+- [skills-system.md](./skills-system.md)  
+  Skills / prompt-tip management layer: `SKILL.md` structure, SkillRegistry matching, and prompt injection.
+
+- [middleware.md](./middleware.md)  
+  Pipeline middleware hook chain: before/after/on_error hooks and SafetyGuard / observability wiring.
+
+- [memory.md](./memory.md)  
+  Shallow memory layer: on-disk format for user preferences and domain constraints, plus match and injection policy.
+
+- [observation.md](./observation.md)  
+  Three-layer observation split (steps / verifier / middleware) and the responsibility boundary of SafetyBridgeMiddleware.
+
 ## Operational Pages
 
 - [log.md](./log.md)  
